@@ -2,7 +2,6 @@ import calendar
 from datetime import date, datetime
 import hashlib
 import hmac
-import json
 import os
 import secrets
 import sqlite3
@@ -32,6 +31,30 @@ def get_db():
   conn.row_factory = sqlite3.Row
   conn.execute('PRAGMA foreign_keys=ON')
   return conn
+
+
+def stamp():
+  return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+
+def money(value):
+  return f'₹{float(value):,.2f}'
+
+
+def make_ref():
+  return 'MC-' + secrets.token_hex(4).upper()
+
+
+def hash_password(password, salt=None):
+  salt = salt or os.urandom(16)
+  digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 180000).hex()
+  return salt.hex(), digest
+
+
+def verify_password(password, salt, digest):
+  return hmac.compare_digest(
+      hash_password(password, bytes.fromhex(salt))[1], digest
+  )
 
 
 def init_database():
@@ -80,12 +103,95 @@ def init_database():
         address TEXT NOT NULL, city TEXT NOT NULL, pincode TEXT NOT NULL,
         is_default INTEGER DEFAULT 1
     );
-    CREATE TABLE IF NOT EXISTS user_state(
-        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        data TEXT NOT NULL, updated TEXT NOT NULL
-    );
     """)
   db.commit()
+
+  # Auto-create your exact accounts and dishes if the database resets
+  user_count = db.execute('SELECT COUNT(*) FROM users').fetchone()[0]
+  if user_count == 0:
+    b_salt, b_digest = hash_password('niti@1234')
+    cur_b = db.execute(
+        """INSERT INTO users(name,email,phone,salt,digest,role,city,address,created)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        (
+            'Niti',
+            'n@gmail.com',
+            '9876543210',
+            b_salt,
+            b_digest,
+            'Buyer',
+            'Faridabad',
+            'Sector 15, Faridabad',
+            stamp(),
+        ),
+    )
+    db.execute(
+        'INSERT INTO addresses(buyer_id,address,city,pincode) VALUES(?,?,?,?)',
+        (cur_b.lastrowid, 'Sector 15, Faridabad', 'Faridabad', '121007'),
+    )
+
+    s_salt, s_digest = hash_password('7777777777')
+    cur_s = db.execute(
+        """INSERT INTO users(name,email,phone,salt,digest,role,kitchen,cuisine,city,address,created)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            'Chef Meera',
+            'm@gmail.com',
+            '7777777777',
+            s_salt,
+            s_digest,
+            'Seller',
+            "Meera's Home Kitchen",
+            'North Indian, Ghar ka Khana',
+            'Faridabad',
+            'Sector 21C, Faridabad',
+            stamp(),
+        ),
+    )
+    seller_id = cur_s.lastrowid
+
+    db.execute(
+        """INSERT INTO subscriptions(buyer_id,plan,amount,start_date,end_date,status)
+        VALUES(?,?,?,?,?,?)""",
+        (
+            seller_id,
+            '6 Months',
+            9997,
+            str(date.today()),
+            '2027-06-30',
+            'Active',
+        ),
+    )
+
+    sample_meals = [
+        (
+            seller_id,
+            'Homestyle Paneer Thali',
+            'North Indian',
+            'Shahi Paneer, Dal Makhani, 4 Roti, Rice & Salad',
+            180.0,
+        ),
+        (
+            seller_id,
+            'Rajma Chawal Bowl',
+            'Punjabi',
+            'Slow-cooked Punjabi rajma with steamed basmati rice and mint chutney',
+            130.0,
+        ),
+        (
+            seller_id,
+            'Stuffed Aloo Paratha Combo',
+            'North Indian',
+            '2 whole-wheat parathas served with fresh curd and homemade pickle',
+            110.0,
+        ),
+    ]
+    db.executemany(
+        'INSERT INTO meals(seller_id,name,cuisine,description,price)'
+        ' VALUES(?,?,?,?,?)',
+        sample_meals,
+    )
+    db.commit()
   db.close()
 
 
@@ -93,30 +199,6 @@ init_database()
 
 
 # --- Helper Functions ---
-def stamp():
-  return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-
-def money(value):
-  return f'₹{float(value):,.2f}'
-
-
-def make_ref():
-  return 'MC-' + secrets.token_hex(4).upper()
-
-
-def hash_password(password, salt=None):
-  salt = salt or os.urandom(16)
-  digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, 180000).hex()
-  return salt.hex(), digest
-
-
-def verify_password(password, salt, digest):
-  return hmac.compare_digest(
-      hash_password(password, bytes.fromhex(salt))[1], digest
-  )
-
-
 def register_user(data, role):
   db = get_db()
   salt, digest = hash_password(data['password'])
@@ -311,6 +393,13 @@ def render_brand_header(subtitle):
 # --- Authentication Screens ---
 def show_auth():
   render_brand_header('Fresh home-style food from local home chefs')
+
+  st.info(
+      '**Saved Competition Accounts:**  \n'
+      '• **Buyer:** `n@gmail.com` | Password: `niti@1234`  \n'
+      '• **Seller / Home Chef:** `m@gmail.com` | Password: `7777777777`'
+  )
+
   tab_login, tab_reg_buyer, tab_reg_seller = st.tabs(
       ['Login', 'Register as Buyer', 'Register as Seller / Home Chef']
   )
@@ -318,8 +407,12 @@ def show_auth():
   with tab_login:
     with st.form('login_form'):
       role_choice = st.selectbox('Login as', ['Buyer', 'Seller / Home Chef'])
-      identifier = st.text_input('Email or mobile number')
-      password = st.text_input('Password', type='password')
+      identifier = st.text_input(
+          'Email or mobile number', value='n@gmail.com'
+      )
+      password = st.text_input(
+          'Password', type='password', value='niti@1234'
+      )
       submitted = st.form_submit_button('Login', type='primary')
       if submitted:
         role = 'Seller' if role_choice.startswith('Seller') else 'Buyer'
